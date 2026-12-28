@@ -261,7 +261,7 @@ class MainActivity:ComponentActivity(){
   root.addView(frame)
   root.addView(spacer(12))
   val filter=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false}
-  val filters=row()
+  val filterRow=row()
   val names=listOf("Gốc" to "original","Ấm" to "warm","Lạnh" to "cool","B&W" to "mono","Mềm" to "soft")
   val chips=mutableListOf<TextView>()
   for((name,key) in names){
@@ -271,9 +271,9 @@ class MainActivity:ComponentActivity(){
      chips.forEachIndexed{i,c->c.background=round(if(names[i].second==key)yellow else panel,24);c.setTextColor(if(names[i].second==key)bg else white)}
     }
    }
-   chips.add(chip);filters.addView(chip,LinearLayout.LayoutParams(-2,-2).apply{marginEnd=dp(6)})
+   chips.add(chip);filterRow.addView(chip,LinearLayout.LayoutParams(-2,-2).apply{marginEnd=dp(6)})
   }
-  filter.addView(filters);addFull(filter)
+  filter.addView(filterRow);addFull(filter)
   root.addView(spacer(10))
   val caption=EditText(this).apply{
    hint="Thêm chú thích…";setHintTextColor(muted);setTextColor(white);textSize=16f;gravity=Gravity.CENTER
