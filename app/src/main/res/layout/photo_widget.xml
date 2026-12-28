@@ -1,0 +1,4 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_bg">
+ <ImageView android:id="@+id/widget_image" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop" android:contentDescription="Ảnh mới nhất"/>
+ <TextView android:id="@+id/widget_label" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom" android:background="#99000000" android:padding="10dp" android:textColor="#FFFFFF" android:textSize="12sp" android:maxLines="2" android:text="Hung Locket"/>
+</FrameLayout>
