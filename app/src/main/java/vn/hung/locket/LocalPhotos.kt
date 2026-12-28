@@ -23,6 +23,41 @@ object LocalPhotos {
  fun date(f:File):String = SimpleDateFormat("dd/MM/yyyy · HH:mm",Locale.getDefault()).format(Date(f.name.substringBefore('-').toLongOrNull()?:f.lastModified()))
  private fun prefs(c:Context)=c.getSharedPreferences("local_captions",Context.MODE_PRIVATE)
  fun caption(c:Context,f:File)=prefs(c).getString(f.name,"").orEmpty()
+ fun style(c:Context,f:File)=prefs(c).getString("style:"+f.name,"classic").orEmpty()
+ fun favorite(c:Context,f:File)=prefs(c).getBoolean("favorite:"+f.name,false)
+ fun toggleFavorite(c:Context,f:File):Boolean {
+  val next=!favorite(c,f);prefs(c).edit().putBoolean("favorite:"+f.name,next).apply();return next
+ }
+ fun setCaption(c:Context,f:File,text:String,style:String){
+  prefs(c).edit().putString(f.name,text.trim().take(120)).putString("style:"+f.name,style).apply()
+ }
+ fun pin(c:Context,f:File?){
+  prefs(c).edit().putString("widget_pin",f?.name).apply()
+ }
+ fun pinned(c:Context,f:File)=prefs(c).getString("widget_pin",null)==f.name
+ fun widgetPhoto(c:Context):File? = all(c).let{photos->photos.firstOrNull{pinned(c,it)}?:photos.firstOrNull()}
+ fun stamp(f:File)=f.name.substringBefore('-').toLongOrNull()?:f.lastModified()
+ fun month(f:File)=SimpleDateFormat("MM/yyyy",Locale.getDefault()).format(Date(stamp(f)))
+ fun week(c:Context):List<File>{
+  val today=java.time.LocalDate.now()
+  val start=today.minusDays((today.dayOfWeek.value-1).toLong()).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+  return all(c).filter{stamp(it)>=start}
+ }
+ fun filter(input:Bitmap,mode:String):Bitmap {
+  if(mode=="original")return input
+  val matrix=android.graphics.ColorMatrix()
+  when(mode){
+   "mono"->matrix.setSaturation(0f)
+   "warm"->matrix.set(floatArrayOf(1.08f,0f,0f,0f,7f, 0f,1.01f,0f,0f,2f, 0f,0f,0.87f,0f,0f, 0f,0f,0f,1f,0f))
+   "cool"->matrix.set(floatArrayOf(0.90f,0f,0f,0f,0f, 0f,1.02f,0f,0f,3f, 0f,0f,1.08f,0f,7f, 0f,0f,0f,1f,0f))
+   "soft"->{matrix.setSaturation(0.78f);matrix.postConcat(android.graphics.ColorMatrix(floatArrayOf(.92f,0f,0f,0f,15f,0f,.92f,0f,0f,15f,0f,0f,.92f,0f,15f,0f,0f,0f,1f,0f)))}
+   else->return input
+  }
+  val out=Bitmap.createBitmap(input.width,input.height,Bitmap.Config.ARGB_8888)
+  val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{colorFilter=android.graphics.ColorMatrixColorFilter(matrix)}
+  android.graphics.Canvas(out).drawBitmap(input,0f,0f,paint)
+  return out
+ }
  fun decode(f:File,maxEdge:Int=1080):Bitmap? {
   val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
   BitmapFactory.decodeFile(f.path,bounds)
@@ -78,7 +113,7 @@ object LocalPhotos {
    b=Bitmap.createScaledBitmap(b,next,next,true)
   }
  }
- @Synchronized fun save(c:Context,b:Bitmap,caption:String):File {
+ @Synchronized fun save(c:Context,b:Bitmap,caption:String,style:String="classic"):File {
   val bytes=compressed(b)
   check(bytes.size<=MAX_BYTES)
   val dir=folder(c)
@@ -87,14 +122,18 @@ object LocalPhotos {
   try{
    tmp.writeBytes(bytes)
    check(tmp.length()<=MAX_BYTES && tmp.renameTo(f)){"Không lưu được ảnh"}
-   prefs(c).edit().putString(f.name,caption.trim().take(120)).apply()
+   setCaption(c,f,caption,style)
    return f
   }finally{tmp.delete()}
  }
  @Synchronized fun delete(c:Context,f:File):Boolean {
   if(f.parentFile!=folder(c) || f.extension!="jpg")return false
   val ok=f.delete()
-  if(ok)prefs(c).edit().remove(f.name).apply()
+  if(ok){
+   val edit=prefs(c).edit().remove(f.name).remove("style:"+f.name).remove("favorite:"+f.name)
+   if(pinned(c,f))edit.remove("widget_pin")
+   edit.apply()
+  }
   return ok
  }
 }

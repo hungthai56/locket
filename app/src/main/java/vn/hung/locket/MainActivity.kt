@@ -10,6 +10,14 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import androidx.core.content.FileProvider
+import androidx.core.widget.doAfterTextChanged
+import androidx.camera.core.FocusMeteringAction
+import java.util.concurrent.TimeUnit
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
@@ -48,6 +56,39 @@ class MainActivity:ComponentActivity(){
  private var screenName="camera"
  private var busy=false
  private var historyLimit=60
+ private var historyMode="all"
+ private var monthFilter=""
+ private var detailFiles:List<File> = emptyList()
+ private val captionStyles=arrayOf("classic","yellow","light")
+ private val captionNames=arrayOf("Đen","Vàng","Trắng")
+ private fun captionLook(v:TextView,style:String){
+  v.setTextColor(if(style=="classic")white else bg)
+  v.background=round(when(style){"yellow"->yellow;"light"->white;else->0xAA101010.toInt()},20)
+  v.setPadding(dp(14),dp(8),dp(14),dp(8))
+ }
+ private fun captionOverlay(frame:FrameLayout,text:String,style:String):TextView {
+  val v=txt(text,16f).apply{maxLines=3;visibility=if(text.isBlank())View.GONE else View.VISIBLE}
+  captionLook(v,style)
+  frame.addView(v,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply{setMargins(dp(12),dp(8),dp(12),dp(14))})
+  return v
+ }
+ private fun optionRow(items:List<Pair<String,()->Unit>>){
+  val r=row()
+  for((name,click) in items){
+   r.addView(action(name,false,click),LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(dp(3),dp(3),dp(3),dp(3))})
+  }
+  addFull(r)
+ }
+ private fun share(f:File){
+  if(!f.exists()){toast("Không tìm thấy ảnh");return}
+  val uri=FileProvider.getUriForFile(this,packageName+".photos",f)
+  val intent=Intent(Intent.ACTION_SEND).apply{
+   type="image/jpeg";putExtra(Intent.EXTRA_STREAM,uri)
+   clipData=android.content.ClipData.newRawUri("Locket",uri)
+   addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  }
+  startActivity(Intent.createChooser(intent,"Chia sẻ khoảnh khắc"))
+ }
  private val picker=registerForActivityResult(ActivityResultContracts.GetContent()){uri->if(uri!=null)runWork({LocalPhotos.fromUri(this,uri)}){review(it)}}
  private val permission=registerForActivityResult(ActivityResultContracts.RequestPermission()){granted->if(granted)camera() else toast("Bạn có thể chọn ảnh từ thư viện nếu chưa cấp quyền camera.")}
  override fun onCreate(state:Bundle?){
@@ -120,6 +161,31 @@ class MainActivity:ComponentActivity(){
   val frame=square()
   val preview=PreviewView(this).apply{scaleType=PreviewView.ScaleType.FILL_CENTER;implementationMode=PreviewView.ImplementationMode.COMPATIBLE}
   frame.addView(preview,FrameLayout.LayoutParams(-1,-1));root.addView(frame)
+  val zoom=ScaleGestureDetector(this,object:ScaleGestureDetector.SimpleOnScaleGestureListener(){
+   override fun onScale(detector:ScaleGestureDetector):Boolean{
+    val cam=activeCamera?:return false
+    val z=cam.cameraInfo.zoomState.value?:return false
+    cam.cameraControl.setZoomRatio((z.zoomRatio*detector.scaleFactor).coerceIn(z.minZoomRatio,z.maxZoomRatio))
+    return true
+   }
+  })
+  var multi=false
+  var downX=0f;var downY=0f
+  preview.setOnTouchListener{_,event->
+   zoom.onTouchEvent(event)
+   if(event.actionMasked==MotionEvent.ACTION_DOWN){multi=false;downX=event.x;downY=event.y}
+   if(event.pointerCount>1)multi=true
+   if(event.actionMasked==MotionEvent.ACTION_UP&&!multi&&kotlin.math.abs(event.x-downX)<dp(16)&&kotlin.math.abs(event.y-downY)<dp(16)){
+    preview.performClick()
+    val cam=activeCamera
+    if(cam!=null){
+     val point=preview.meteringPointFactory.createPoint(event.x,event.y)
+     val action=FocusMeteringAction.Builder(point).setAutoCancelDuration(3,TimeUnit.SECONDS).build()
+     if(cam.cameraInfo.isFocusMeteringSupported(action))cam.cameraControl.startFocusAndMetering(action)
+    }
+   }
+   true
+  }
   if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
    val prompt=action("Bật camera",true){permission.launch(Manifest.permission.CAMERA)}
    frame.addView(prompt,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
@@ -186,31 +252,68 @@ class MainActivity:ComponentActivity(){
  private fun review(b:Bitmap){
   start("review",true)
   top("Khoảnh khắc",left="close",leftDesc="Bỏ ảnh",right="empty",rightDesc="",rightClick={})
-  root.addView(spacer(22))
-  val frame=square();frame.addView(photoView(b),FrameLayout.LayoutParams(-1,-1));root.addView(frame)
   root.addView(spacer(16))
+  var selected=b
+  var style="classic"
+  val frame=square()
+  val image=photoView(b);frame.addView(image,FrameLayout.LayoutParams(-1,-1))
+  val overlay=captionOverlay(frame,"",style)
+  root.addView(frame)
+  root.addView(spacer(12))
+  val filter=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false}
+  val filters=row()
+  val names=listOf("Gốc" to "original","Ấm" to "warm","Lạnh" to "cool","B&W" to "mono","Mềm" to "soft")
+  val chips=mutableListOf<TextView>()
+  for((name,key) in names){
+   val chip=action(name,key=="original"){
+    runWork({LocalPhotos.filter(b,key)}){result->
+     selected=result;image.setImageBitmap(result)
+     chips.forEachIndexed{i,c->c.background=round(if(names[i].second==key)yellow else panel,24);c.setTextColor(if(names[i].second==key)bg else white)}
+    }
+   }
+   chips.add(chip);filters.addView(chip,LinearLayout.LayoutParams(-2,-2).apply{marginEnd=dp(6)})
+  }
+  filter.addView(filters);addFull(filter)
+  root.addView(spacer(10))
   val caption=EditText(this).apply{
    hint="Thêm chú thích…";setHintTextColor(muted);setTextColor(white);textSize=16f;gravity=Gravity.CENTER
    background=round(panel,24);setPadding(dp(16),dp(12),dp(16),dp(12));setSingleLine(true)
    filters=arrayOf(android.text.InputFilter.LengthFilter(120))
   }
-  addFull(caption);root.addView(spacer(20))
-  addFull(action("Lưu ảnh",true){
-   val text=caption.text.toString()
-   runWork({LocalPhotos.save(this,b,text)}){f->
+  caption.doAfterTextChanged{value->overlay.text=value.toString();overlay.visibility=if(value.isNullOrBlank())View.GONE else View.VISIBLE}
+  addFull(caption)
+  optionRow(captionNames.indices.map{i->captionNames[i] to {style=captionStyles[i];captionLook(overlay,style)}})
+  optionRow(listOf("♡" to {caption.append("♡")},"✨" to {caption.append("✨")},"☺" to {caption.append("☺")},"📍" to {caption.append("📍")}))
+  root.addView(spacer(16))
+  addFull(action("Lưu khoảnh khắc",true){
+   val text=caption.text.toString();val photo=selected;val chosenStyle=style
+   runWork({LocalPhotos.save(this,photo,text,chosenStyle)}){f->
     PhotoWidget.update(this);toast("Đã lưu • "+size(f));camera()
    }
   })
-  root.addView(spacer(10));addFull(txt("Chỉ lưu ảnh đã nén ≤ 100 KB",13f,muted,false))
  }
  private fun size(f:File)=String.format(java.util.Locale.getDefault(),"%.1f KB",f.length()/1000.0)
  private fun history(){
   start("history",true);top("Lịch sử",right="camera",rightDesc="Chụp ảnh",rightClick={camera()})
-  val all=LocalPhotos.all(this)
-  root.addView(spacer(12));addFull(txt("${all.size} khoảnh khắc",14f,muted,false));root.addView(spacer(18))
+  val library=LocalPhotos.all(this)
+  root.addView(spacer(8))
+  optionRow(listOf("Tất cả" to {historyMode="all";monthFilter="";historyLimit=60;history()},"♡ Yêu thích" to {historyMode="favorite";monthFilter="";historyLimit=60;history()},"Tuần này" to {historyMode="week";monthFilter="";historyLimit=60;history()}))
+  val months=library.map{LocalPhotos.month(it)}.distinct()
+  addFull(action(if(monthFilter.isBlank())"Chọn tháng" else "Tháng "+monthFilter){
+   val choices=(listOf("Tất cả tháng")+months).toTypedArray()
+   AlertDialog.Builder(this).setTitle("Khoảnh khắc theo tháng").setItems(choices){_,i->
+    monthFilter=if(i==0)"" else choices[i];historyLimit=60;history()
+   }.show()
+  })
+  val base=when(historyMode){"favorite"->library.filter{LocalPhotos.favorite(this,it)};"week"->LocalPhotos.week(this);else->library}
+  val all=base.filter{monthFilter.isBlank()||LocalPhotos.month(it)==monthFilter}
+  detailFiles=all
+  val heading=when(historyMode){"favorite"->"Ảnh yêu thích";"week"->"Khoảnh khắc tuần này";else->"Tất cả khoảnh khắc"}
+  root.addView(spacer(12));addFull(txt(heading+" · "+all.size,14f,muted,false));root.addView(spacer(14))
   if(all.isEmpty()){
-   root.addView(spacer(60));addFull(txt("Chưa có ảnh",21f));root.addView(spacer(12));addFull(txt("Những khoảnh khắc bạn lưu sẽ xuất hiện ở đây.",14f,muted,false));root.addView(spacer(24));addFull(action("Chụp ảnh",true){camera()});return
+   root.addView(spacer(60));addFull(txt("Chưa có ảnh",21f));root.addView(spacer(12));addFull(txt("Khoảnh khắc của bạn sẽ xuất hiện ở đây.",14f,muted,false));root.addView(spacer(24));addFull(action("Chụp ảnh",true){camera()});return
   }
+  if(historyMode=="week")addFull(action("Xem lại tuần này",true){detail(all.last())})
   val current=page
   val slots=mutableListOf<Pair<File,ImageView>>()
   for(group in all.take(historyLimit).chunked(3)){
@@ -218,6 +321,7 @@ class MainActivity:ComponentActivity(){
    for(f in group){
     val item=SquareFrame(this).apply{background=round(panel,16);clipToOutline=true;isClickable=true;contentDescription=LocalPhotos.date(f);setOnClickListener{if(!busy)detail(f)}}
     val image=photoView(null);item.addView(image,FrameLayout.LayoutParams(-1,-1))
+    if(LocalPhotos.favorite(this,f))item.addView(txt("♥",15f,yellow),FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP or Gravity.END))
     r.addView(item,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(dp(3),dp(3),dp(3),dp(3))});slots.add(f to image)
    }
    repeat(3-group.size){r.addView(View(this),LinearLayout.LayoutParams(0,1,1f).apply{setMargins(dp(3),0,dp(3),0)})}
@@ -232,26 +336,75 @@ class MainActivity:ComponentActivity(){
   }
  }
  private fun detail(f:File){
+  if(!f.exists()){history();return}
   start("detail",true)
-  top("Khoảnh khắc",leftClick={history()},right="trash",rightDesc="Xóa ảnh",rightClick={
+  val sequence=detailFiles.filter{it.exists()}.let{if(f in it)it else LocalPhotos.all(this)}
+  val index=sequence.indexOf(f)
+  top(if(index>=0)"${index+1} / ${sequence.size}" else "Khoảnh khắc",leftClick={history()},right="trash",rightDesc="Xóa ảnh",rightClick={
    AlertDialog.Builder(this).setTitle("Xóa ảnh này?").setMessage("Ảnh sẽ bị xóa khỏi ứng dụng và không thể khôi phục.").setNegativeButton("Hủy",null).setPositiveButton("Xóa"){_,_->
     if(LocalPhotos.delete(this,f)){PhotoWidget.update(this);history()}else toast("Không xóa được ảnh")
    }.show()
   })
-  root.addView(spacer(22));val frame=square();val image=photoView(null);frame.addView(image,FrameLayout.LayoutParams(-1,-1));root.addView(frame)
+  root.addView(spacer(18));val frame=square();val image=photoView(null);frame.addView(image,FrameLayout.LayoutParams(-1,-1))
+  val cap=LocalPhotos.caption(this,f);captionOverlay(frame,cap,LocalPhotos.style(this,f));root.addView(frame)
+  var startX=0f;var startY=0f
+  image.setOnTouchListener{_,event->
+   when(event.actionMasked){
+    MotionEvent.ACTION_DOWN->{startX=event.x;startY=event.y;true}
+    MotionEvent.ACTION_MOVE->{if(kotlin.math.abs(event.x-startX)>dp(20))image.parent.requestDisallowInterceptTouchEvent(true);true}
+    MotionEvent.ACTION_UP->{
+     val dx=event.x-startX;val dy=event.y-startY
+     if(!busy&&kotlin.math.abs(dx)>dp(45)&&kotlin.math.abs(dx)>kotlin.math.abs(dy)){
+      val next=index+if(dx<0)1 else -1
+      sequence.getOrNull(next)?.let{detail(it)}
+     }else image.performClick()
+     true
+    }
+    MotionEvent.ACTION_CANCEL->true
+    else->true
+   }
+  }
   root.addView(spacer(12));addFull(txt(LocalPhotos.date(f),14f,muted,false))
-  val cap=LocalPhotos.caption(this,f)
-  if(cap.isNotBlank()){root.addView(spacer(12));addFull(txt(cap,19f))}
-  root.addView(spacer(10));addFull(txt(size(f)+" / tối đa 100 KB",13f,muted,false))
+  optionRow(listOf("‹  Mới hơn" to {sequence.getOrNull(index-1)?.let{detail(it)}},"Cũ hơn  ›" to {sequence.getOrNull(index+1)?.let{detail(it)}}))
+  optionRow(listOf((if(LocalPhotos.favorite(this,f))"♥ Đã thích" else "♡ Yêu thích") to {
+   LocalPhotos.toggleFavorite(this,f);detail(f)
+  },"Chia sẻ" to {share(f)}))
+  optionRow(listOf((if(LocalPhotos.pinned(this,f))"Bỏ ghim" else "Ghim Widget") to {
+   LocalPhotos.pin(this,if(LocalPhotos.pinned(this,f))null else f);PhotoWidget.update(this);detail(f)
+  },"Sửa chú thích" to {editCaption(f)}))
+  root.addView(spacer(8));addFull(txt(size(f)+" / tối đa 100 KB",13f,muted,false))
   runWork({LocalPhotos.decode(f)?:error("Không đọc được ảnh")}){image.setImageBitmap(it)}
+ }
+ private fun editCaption(f:File){
+  val content=col().apply{setPadding(dp(20),dp(12),dp(20),dp(8))}
+  val input=EditText(this).apply{
+   setText(LocalPhotos.caption(this@MainActivity,f));setTextColor(white);hint="Chú thích";setHintTextColor(muted)
+   filters=arrayOf(android.text.InputFilter.LengthFilter(120))
+  }
+  content.addView(input,LinearLayout.LayoutParams(-1,-2))
+  var selected=captionStyles.indexOf(LocalPhotos.style(this,f)).coerceAtLeast(0)
+  val group=RadioGroup(this)
+  captionNames.forEachIndexed{i,name->group.addView(RadioButton(this).apply{id=View.generateViewId();text=name;setTextColor(white);setOnClickListener{selected=i};isChecked=i==selected})}
+  content.addView(group)
+  AlertDialog.Builder(this).setTitle("Chỉnh chú thích").setView(content).setNegativeButton("Hủy",null).setPositiveButton("Lưu"){_,_->
+   LocalPhotos.setCaption(this,f,input.text.toString(),captionStyles[selected]);PhotoWidget.update(this);detail(f)
+  }.show()
  }
  private fun settings(){
   start("settings",true);top("Bộ nhớ",right="empty",rightDesc="",rightClick={})
-  root.addView(spacer(36));addFull(txt("Locket",32f));root.addView(spacer(8));addFull(txt("v0.2.0 · Offline",14f,muted,false))
+  root.addView(spacer(36));addFull(txt("Locket",32f));root.addView(spacer(8));addFull(txt("v0.3.0 · Offline",14f,muted,false))
   root.addView(spacer(36));addFull(txt("${LocalPhotos.all(this).size} ảnh",26f));root.addView(spacer(8))
   addFull(txt(String.format(java.util.Locale.getDefault(),"%.2f MB",LocalPhotos.total(this)/1000000.0),18f,yellow))
   root.addView(spacer(26));addFull(txt("Mỗi ảnh tối đa 100 KB. Không lưu ảnh gốc. Không dùng Internet.",16f,muted,false))
   root.addView(spacer(24));addFull(txt("Ảnh nằm trong bộ nhớ riêng của ứng dụng. Gỡ app hoặc xóa dữ liệu sẽ làm mất ảnh.",14f,muted,false))
+  root.addView(spacer(18));addFull(action("Widget · Thêm vào màn hình chính"){
+   val manager=AppWidgetManager.getInstance(this)
+   if(manager.isRequestPinAppWidgetSupported)manager.requestPinAppWidget(ComponentName(this,PhotoWidget::class.java),null,null)
+   else toast("Nhấn giữ màn hình chính → Widget → Locket")
+  })
+  addFull(action("Widget · Luôn hiển thị ảnh mới nhất"){
+   LocalPhotos.pin(this,null);PhotoWidget.update(this);toast("Đã chuyển sang ảnh mới nhất")
+  })
   root.addView(spacer(26));addFull(action("Quay lại camera",true){camera()})
  }
  private class SquareFrame(c:Context):FrameLayout(c){
